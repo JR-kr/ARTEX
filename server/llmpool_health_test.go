@@ -76,8 +76,14 @@ func TestHealthSyncRetriesFailedSave(t *testing.T) {
 	var mu sync.Mutex
 	calls := 0
 	done := make(chan struct{})
-	h := newHealthSync(ctx,
-		func(row db.LLMHealth) error {
+	// Initialize the retry delay before the loop can read it.
+	h := &healthSync{
+		retryAfter: 20 * time.Millisecond,
+		pending:    map[int64]healthOp{},
+		applied:    map[int64]uint64{},
+		wake:       make(chan struct{}, 1),
+		done:       make(chan struct{}),
+		save: func(row db.LLMHealth) error {
 			mu.Lock()
 			calls++
 			n := calls
@@ -90,9 +96,9 @@ func TestHealthSyncRetriesFailedSave(t *testing.T) {
 			}
 			return nil
 		},
-		func(int64) error { return nil },
-	)
-	h.retryAfter = 20 * time.Millisecond
+		clear: func(int64) error { return nil },
+	}
+	go h.loop(ctx)
 	h.enqueue(3, healthOp{st: llmpool.State{Fails: 2, LastError: "blip"}})
 	select {
 	case <-done:
